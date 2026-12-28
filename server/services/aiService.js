@@ -1,27 +1,96 @@
+
 import OpenAI from "openai";
+
+const MODEL =
+  process.env.OPENROUTER_MODEL ||
+  "google/gemma-4-31b-it:free";
 
 const client = new OpenAI({
   baseURL: "https://openrouter.ai/api/v1",
   apiKey: process.env.OPENROUTER_API_KEY,
 });
 
-/* ================================= */
-/* AI ANALYSIS */
-/* ================================= */
+// =================================
+// COMMON AI RESPONSE HANDLER
+// =================================
 
-export const generateAIAnalysis =
-  async (wrongAnswers) => {
+const generateAIResponse = async (prompt, maxTokens = 6000) => {
+  console.log("Using OpenRouter model:", MODEL);
 
-    const prompt = `
-You are an AI learning assistant.
+  const completion = await client.chat.completions.create({
+    model: MODEL,
+    messages: [
+      {
+        role: "user",
+        content: prompt,
+      },
+    ],
+    temperature: 0.3,
+    max_tokens: maxTokens,
+  });
 
-Return ONLY valid JSON array.
+  const content = completion.choices?.[0]?.message?.content;
 
-Do not return markdown.
-Do not return explanation outside JSON.
+  let rawText = "";
+
+  if (typeof content === "string") {
+    rawText = content;
+  } else if (Array.isArray(content)) {
+    rawText = content
+      .filter((item) => item.type === "text")
+      .map((item) => item.text)
+      .join("\n");
+  }
+
+  if (!rawText.trim()) {
+    throw new Error("AI returned an empty response");
+  }
+
+  // Remove Markdown code fences
+  let cleanedText = rawText
+    .replace(/```json/gi, "")
+    .replace(/```/g, "")
+    .trim();
+
+  // Extract the JSON array
+  const start = cleanedText.indexOf("[");
+  const end = cleanedText.lastIndexOf("]");
+
+  if (start === -1 || end === -1 || end < start) {
+    console.error("Invalid AI response:", rawText);
+    throw new Error("AI did not return a valid JSON array");
+  }
+
+  cleanedText = cleanedText.substring(start, end + 1);
+
+  try {
+    return JSON.parse(cleanedText);
+  } catch (error) {
+    console.error("AI JSON parsing failed:", rawText);
+    throw new Error("AI returned invalid JSON");
+  }
+};
+
+// =================================
+// AI ANALYSIS
+// =================================
+
+export const generateAIAnalysis = async (wrongAnswers) => {
+  if (!Array.isArray(wrongAnswers) || wrongAnswers.length === 0) {
+    throw new Error("No wrong answers provided for AI analysis");
+  }
+
+  const prompt = `
+You are an expert AI learning assistant.
+
+Analyze the student's incorrect quiz answers.
+
+Return ONLY a valid JSON array.
+Do not return Markdown.
+Do not include explanations outside JSON.
 Do not use triple backticks.
 
-JSON format:
+REQUIRED JSON FORMAT:
 
 [
   {
@@ -36,107 +105,88 @@ JSON format:
   }
 ]
 
-Analyze these wrong quiz answers:
+STUDENT'S WRONG ANSWERS:
 
 ${JSON.stringify(wrongAnswers, null, 2)}
 
-For every question provide:
-- beginner friendly explanation
-- why answer is wrong
-- why correct answer is correct
-- interview insight
-- improvement tip
-- recommended topics
+INSTRUCTIONS:
+
+1. Analyze every incorrect question separately.
+2. Explain the concept in beginner-friendly language.
+3. Explain why the student's answer is incorrect.
+4. Explain why the correct answer is correct.
+5. Explain why the other options are incorrect.
+6. Provide a useful technical interview insight.
+7. Give a practical improvement tip.
+8. Recommend three relevant topics for further learning.
+9. Preserve the original question and answer information.
+10. Return one analysis object for every wrong answer.
+
+Return ONLY the JSON array.
 `;
 
-    const completion =
-      await client.chat.completions.create({
-        model: "nvidia/nemotron-3-ultra-550b-a55b:free",
-        messages: [
-          {
-            role: "user",
-            content: prompt,
-          },
-        ],
-      });
+  const analysis = await generateAIResponse(prompt, 8000);
 
-    const rawText =
-      completion.choices[0].message.content;
+  if (!Array.isArray(analysis)) {
+    throw new Error("AI analysis must be a JSON array");
+  }
 
-    const cleanedText = rawText
-      .replace(/```json/g, "")
-      .replace(/```/g, "")
-      .trim();
+  return analysis;
+};
 
-    return JSON.parse(cleanedText);
-
-  };
-
-/* ================================= */
-/* AI PRACTICE QUIZ */
-/* ================================= */
-
-
-/* ================================= */
-/* AI PRACTICE QUIZ */
-/* ================================= */
+// =================================
+// AI PRACTICE QUIZ
+// =================================
 
 export const generatePracticeQuizAI = async ({
   skill,
   weakTopics = [],
   wrongAnswers = [],
+  aiAnalysis = [],
 }) => {
+  if (!skill) {
+    throw new Error("Selected skill is required");
+  }
+
+  if (!Array.isArray(wrongAnswers) || wrongAnswers.length === 0) {
+    throw new Error("Wrong answers are required to generate practice quiz");
+  }
 
   const prompt = `
-You are an expert technical assessment question generator.
+You are an expert technical assessment question generator
+and personalized AI learning assistant.
 
-Your task is to create a personalized practice quiz
-based on a student's actual mistakes.
+Your task is to help students improve concepts
+they answered incorrectly in their original quiz.
 
 SELECTED SKILL:
 ${skill}
 
-STUDENT'S ACTUAL WRONG ANSWERS:
+STUDENT'S ORIGINAL WRONG ANSWERS:
 ${JSON.stringify(wrongAnswers, null, 2)}
 
-RECOMMENDED WEAK TOPICS:
+EXISTING AI ANALYSIS:
+${JSON.stringify(aiAnalysis, null, 2)}
+
+IDENTIFIED WEAK TOPICS:
 ${JSON.stringify(weakTopics, null, 2)}
 
-STRICT CONTENT RULES:
+IMPORTANT INSTRUCTIONS:
 
-1. Generate exactly 5 NEW multiple-choice questions.
-
-2. Every question MUST belong to the selected skill:
-   "${skill}"
-
-3. Analyze the actual wrong answers to identify the
-   specific concepts the student does not understand.
-
-4. Prioritize concepts from the actual wrong answers.
-   Use recommended weak topics only as additional guidance.
-
-5. Do NOT generate generic programming questions
-   unrelated to the selected skill.
-
-6. Do NOT introduce unrelated topics just to generate
-   five questions.
-
-7. For example, if the selected skill is Node.js:
-   - Questions must test Node.js concepts.
-   - Relevant topics may include Node.js modules,
-     event loop, asynchronous programming,
-     file system, streams, buffers, and Node.js APIs.
-   - Do NOT generate generic for-loop, while-loop,
-     or variable questions unless they are directly
-     relevant to a specific mistake.
-
-8. Create NEW questions. Do not copy the original
-   questions or simply change their wording.
-
-9. Questions must test understanding and application,
-   not just memorization.
-
-10. Keep questions beginner-friendly.
+1. Carefully study the original wrong answers.
+2. Study the existing AI analysis and explanations.
+3. Identify the exact misunderstood concepts.
+4. Generate exactly 5 NEW multiple-choice questions.
+5. Test whether the student understands the concepts.
+6. Do not copy original questions.
+7. Do not simply change the wording of original questions.
+8. Use different scenarios and practical examples.
+9. Prioritize actual mistakes over generic weak topics.
+10. Every question must belong to this skill: ${skill}
+11. Do not generate unrelated questions.
+12. Keep questions beginner-friendly but meaningful.
+13. Every question must have exactly 4 distinct options.
+14. Every question must have exactly one correct answer.
 
 OUTPUT FORMAT:
 
@@ -144,7 +194,7 @@ Return ONLY a valid JSON array.
 
 [
   {
-    "question": "Question text",
+    "question": "New question testing a weak concept",
     "options": [
       "Option 1",
       "Option 2",
@@ -160,38 +210,13 @@ FINAL VALIDATION:
 - Exactly 5 questions.
 - Exactly 4 options per question.
 - correctAnswer must be an integer from 0 to 3.
-- Every question must be relevant to ${skill}.
-- Every question must target the student's weak concepts.
-- No unrelated programming topics.
-- No repeated questions.
-- Return JSON only.
+- Questions must target actual weak concepts.
+- Questions must be different from original questions.
+- No unrelated topics.
+- Return valid JSON only.
 `;
 
-  const completion =
-    await client.chat.completions.create({
-      model: "nvidia/nemotron-3-ultra-550b-a55b:free",
-      messages: [
-        {
-          role: "user",
-          content: prompt,
-        },
-      ],
-      temperature: 0.2,
-    });
-
-  const rawText =
-    completion.choices?.[0]?.message?.content;
-
-  if (!rawText) {
-    throw new Error("AI returned an empty response");
-  }
-
-  const cleanedText = rawText
-    .replace(/```json/gi, "")
-    .replace(/```/g, "")
-    .trim();
-
-  const quiz = JSON.parse(cleanedText);
+  const quiz = await generateAIResponse(prompt, 4000);
 
   if (
     !Array.isArray(quiz) ||
@@ -201,13 +226,16 @@ FINAL VALIDATION:
         typeof q.question !== "string" ||
         !Array.isArray(q.options) ||
         q.options.length !== 4 ||
+        new Set(q.options).size !== 4 ||
         !Number.isInteger(q.correctAnswer) ||
         q.correctAnswer < 0 ||
         q.correctAnswer > 3
     )
   ) {
+    console.error("Invalid AI practice quiz:", quiz);
     throw new Error("AI returned an invalid quiz format");
   }
 
   return quiz;
 };
+
