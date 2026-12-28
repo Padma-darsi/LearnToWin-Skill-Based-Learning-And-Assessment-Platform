@@ -1,9 +1,13 @@
 
+
+
 import OpenAI from "openai";
 
-const MODEL =
-  process.env.OPENROUTER_MODEL ||
-  "google/gemma-4-31b-it:free";
+const MODEL = process.env.OPENROUTER_MODEL || "openrouter/free";
+
+if (!process.env.OPENROUTER_API_KEY) {
+  throw new Error("OPENROUTER_API_KEY is missing");
+}
 
 const client = new OpenAI({
   baseURL: "https://openrouter.ai/api/v1",
@@ -17,17 +21,45 @@ const client = new OpenAI({
 const generateAIResponse = async (prompt, maxTokens = 6000) => {
   console.log("Using OpenRouter model:", MODEL);
 
-  const completion = await client.chat.completions.create({
-    model: MODEL,
-    messages: [
-      {
-        role: "user",
-        content: prompt,
-      },
-    ],
-    temperature: 0.3,
-    max_tokens: maxTokens,
-  });
+  let completion;
+
+  try {
+    completion = await client.chat.completions.create({
+      model: MODEL,
+      messages: [
+        {
+          role: "user",
+          content: prompt,
+        },
+      ],
+      temperature: 0.3,
+      max_tokens: maxTokens,
+    });
+  } catch (error) {
+    console.error("OpenRouter API Error:", {
+      status: error.status,
+      message: error.message,
+      code: error.code,
+    });
+
+    if (error.status === 429) {
+      const customError = new Error(
+        "AI service is temporarily busy. Please try again in a few minutes."
+      );
+      customError.statusCode = 503;
+      throw customError;
+    }
+
+    if (error.status === 401) {
+      const customError = new Error(
+        "OpenRouter API authentication failed. Check your API key."
+      );
+      customError.statusCode = 500;
+      throw customError;
+    }
+
+    throw new Error("Unable to connect to the AI service. Please try again.");
+  }
 
   const content = completion.choices?.[0]?.message?.content;
 
@@ -52,7 +84,7 @@ const generateAIResponse = async (prompt, maxTokens = 6000) => {
     .replace(/```/g, "")
     .trim();
 
-  // Extract the JSON array
+  // Extract JSON array
   const start = cleanedText.indexOf("[");
   const end = cleanedText.lastIndexOf("]");
 
@@ -238,4 +270,3 @@ FINAL VALIDATION:
 
   return quiz;
 };
-

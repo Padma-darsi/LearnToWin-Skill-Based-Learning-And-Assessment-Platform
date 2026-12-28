@@ -1,6 +1,7 @@
+import "dotenv/config";
+
 import express from "express";
 import mongoose from "mongoose";
-import dotenv from "dotenv";
 import cors from "cors";
 
 import authRoutes from "./routes/authRoutes.js";
@@ -17,7 +18,7 @@ import quizRoutes from "./routes/quizRoutes.js";
 import aiRoutes from "./routes/aiRoutes.js";
 
 
-dotenv.config();
+
 
 const app = express();
 
